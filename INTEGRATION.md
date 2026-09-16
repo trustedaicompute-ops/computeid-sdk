@@ -208,7 +208,7 @@ Claude Desktop config (`claude_desktop_config.json`):
 }
 ```
 
-Tools exposed (all call the live API):
+Tools exposed:
 
 | Tool | Purpose |
 |---|---|
@@ -220,10 +220,11 @@ Tools exposed (all call the live API):
 | `get_agent_audit_log` | Read an agent's audit trail |
 | `revoke_agent_passport` | Revoke immediately |
 | `list_agent_passports` | List all agents |
-| `register_device` / `list_devices` / `approve_device` / `revoke_device` | DevicePassports |
 | `generate_audit_summary` | Data summary across agents, devices, logs |
 
 Trust-level presets (`restricted`, `standard`, `elevated`, `autonomous`) map to explicit capability lists — or pass your own `capabilities` array.
+
+**Current, real scope of `compute-mcp`** — precise, not generic: agent passport operations (the table above) genuinely call the live API. `register_device` / `list_devices` / `approve_device` / `revoke_device` are also exposed as tools, but they call `/api/devices/...` — a path the live API doesn't serve at `/api/devices` (the real mount is `/v1/devices/...`), so these four tools 404 against production today; treat them as non-functional until that's fixed. There is no MCP tool support yet for the Quantum-Safe DevicePassport tier (`/v1/device-passports`), WorkloadPassport, Trust Score, Trust Graph, or Revocation Impact — none of those endpoints are called anywhere in `compute-mcp` today.
 
 ---
 
@@ -231,12 +232,15 @@ Trust-level presets (`restricted`, `standard`, `elevated`, `autonomous`) map to 
 
 ```bash
 pip install computeid-cli
-computeid status            # check API connection
-computeid login             # admin login
-computeid devices list      # manage DevicePassports
+computeid status                              # check API connection
+computeid login                               # admin login
+computeid agent issue --name X --org Y        # register an agent
+computeid agent verify <passport_id>          # verify status + signatures
+computeid agent check <passport_id> <cap>     # capability check
+computeid agent revoke <passport_id>          # revoke
 ```
 
-The CLI currently focuses on device and admin workflows; agent commands track the API.
+**Current, real scope of `computeid-cli`** — precise, not generic: it supports only the original agent-lifecycle operations — `agent issue` (register), `agent verify`, `agent check` (capability), `agent log` / `agent audit` (actions), and `agent revoke` — plus `status`, `login`/`logout`, and `logs`. There are no `device`, `workload`, `trust-score`, `trust-graph`, or `revocation-impact` commands; none of those endpoints are called anywhere in `computeid-cli` today.
 
 ---
 
