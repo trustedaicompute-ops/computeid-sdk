@@ -23,7 +23,10 @@ We believe identity infrastructure should be precise about its guarantees.
 - Server-side audit trail: passport lifecycle events plus any agent actions you log
 - Instant revocation — verification and capability checks reflect revoked status immediately
 - DevicePassports for GPUs/servers, with admin approval workflow
+- WorkloadPassports for bounded execution instances (containers, batch jobs, GPU tasks)
 - Post-quantum dual-signing: every AgentPassport carries a live ML-DSA-65 (FIPS 204) signature alongside RSA-2048, and DevicePassports use ML-DSA-87 — both verifiable offline
+- Trust Score — a contextual, per-action score (identity, authority, integrity, evidence, and relationship dimensions), not a static per-identity number
+- Trust Graph — passport-to-passport ownership/delegation relationships, and Revocation Impact — a real "what does revoking this passport actually affect" computation
 
 **Not provided today (roadmap):**
 
@@ -121,45 +124,67 @@ curl "https://api.aicomputeid.com/v1/agents?status=active"
 
 ## Integration option 2 — Python
 
-A complete working integration in ~30 lines using `requests`:
+**As of `computeid-sdk` 2.0.0, the SDK is a genuine, server-backed HTTP
+client** — every method makes a real request and returns the real response.
+(Versions before 2.0.0 were a local-only simulation that never called the
+network; see that package's `CHANGELOG.md` if you're upgrading.)
 
 ```python
-import requests
+from computeid import ComputeIDClient
 
-API = "https://api.aicomputeid.com"
+client = ComputeIDClient(api_key="your-api-key")
 
 # 1. Issue a passport when you create an agent
-passport = requests.post(f"{API}/v1/agents/register", json={
-    "name": "ResearchAgent",
-    "organization": "Acme Corp",
-    "description": "Summarises market research",
-    "capabilities": ["read", "web_browse", "api_call"],
-}).json()
-passport_id = passport["passport_id"]
+agent = client.register_agent(
+    "ResearchAgent", organization="Acme Corp",
+    description="Summarises market research",
+    capabilities=["read", "web_browse", "api_call"],
+)
+passport_id = agent["passport_id"]
 
-# 2. Gate actions on verification + capability
+# 2. Gate actions on verification + capability (both real, live calls)
 def agent_may(capability: str) -> bool:
-    v = requests.get(f"{API}/v1/agents/{passport_id}/verify").json()
-    if v.get("status") != "active" or not v.get("signature_valid"):
+    v = client.verify_agent(passport_id)
+    if v["status"] != "active" or not v["signature_valid"]:
         return False
-    c = requests.get(f"{API}/v1/agents/{passport_id}/capabilities/{capability}").json()
-    return c.get("granted", False)
+    c = client.check_agent_capability(passport_id, capability)
+    return c["granted"]
 
 if agent_may("web_browse"):
     run_browse_task()
     # 3. Log what the agent did
-    requests.post(f"{API}/v1/agents/{passport_id}/actions", json={
-        "action": "web_search",
-        "details": {"query": "GPU prices"},
-        "outcome": "success",
-    })
+    client.log_agent_action(passport_id, "web_search", details={"query": "GPU prices"})
 
-# 4. Revoke when the agent is done (or misbehaves)
-requests.delete(f"{API}/v1/agents/{passport_id}/revoke",
-                json={"reason": "Task complete"})
+# 4. Real, contextual Trust Score before a sensitive action
+score = client.get_trust_score(passport_id, "web_browse")
+if score["decision"] != "ALLOW":
+    raise RuntimeError(f"blocked: {score['decision']} — {score['dimensions']}")
+
+# 5. Revoke when the agent is done (or misbehaves)
+client.revoke_agent(passport_id, reason="Task complete")
 ```
 
-**About the `computeid-sdk` package:** the SDK on PyPI (`pip install computeid-sdk`) provides server-backed **DevicePassport** registration and an offline, local-object **AgentPassport** model (useful for prototyping capability logic without network calls). Server-backed AgentPassports — shown above via REST — are being wired into the SDK in the next release. Until then, the REST pattern above is the recommended Python integration for agents.
+Equivalent raw `requests` (any Python project that doesn't want the
+dependency) — same five calls, one-to-one:
+
+```python
+import requests
+API = "https://api.aicomputeid.com"
+headers = {"X-API-Key": "your-api-key"}
+
+agent = requests.post(f"{API}/v1/agents/register", headers=headers, json={
+    "name": "ResearchAgent", "organization": "Acme Corp",
+    "capabilities": ["read", "web_browse", "api_call"],
+}).json()
+passport_id = agent["passport_id"]
+
+v = requests.get(f"{API}/v1/agents/{passport_id}/verify").json()  # public, no key needed
+c = requests.get(f"{API}/v1/agents/{passport_id}/capabilities/web_browse", headers=headers).json()
+requests.post(f"{API}/v1/agents/{passport_id}/actions", headers=headers, json={
+    "action": "web_search", "details": {"query": "GPU prices"}, "outcome": "success",
+})
+requests.delete(f"{API}/v1/agents/{passport_id}/revoke", headers=headers, json={"reason": "Task complete"})
+```
 
 ---
 
@@ -183,7 +208,7 @@ Claude Desktop config (`claude_desktop_config.json`):
 }
 ```
 
-Tools exposed (all call the live API):
+Tools exposed:
 
 | Tool | Purpose |
 |---|---|
@@ -195,10 +220,11 @@ Tools exposed (all call the live API):
 | `get_agent_audit_log` | Read an agent's audit trail |
 | `revoke_agent_passport` | Revoke immediately |
 | `list_agent_passports` | List all agents |
-| `register_device` / `list_devices` / `approve_device` / `revoke_device` | DevicePassports |
 | `generate_audit_summary` | Data summary across agents, devices, logs |
 
 Trust-level presets (`restricted`, `standard`, `elevated`, `autonomous`) map to explicit capability lists — or pass your own `capabilities` array.
+
+**Current, real scope of `compute-mcp`** — precise, not generic: agent passport operations (the table above) genuinely call the live API. `register_device` / `list_devices` / `approve_device` / `revoke_device` are also exposed as tools, but they call `/api/devices/...` — a path the live API doesn't serve at `/api/devices` (the real mount is `/v1/devices/...`), so these four tools 404 against production today; treat them as non-functional until that's fixed. There is no MCP tool support yet for the Quantum-Safe DevicePassport tier (`/v1/device-passports`), WorkloadPassport, Trust Score, Trust Graph, or Revocation Impact — none of those endpoints are called anywhere in `compute-mcp` today.
 
 ---
 
@@ -206,12 +232,15 @@ Trust-level presets (`restricted`, `standard`, `elevated`, `autonomous`) map to 
 
 ```bash
 pip install computeid-cli
-computeid status            # check API connection
-computeid login             # admin login
-computeid devices list      # manage DevicePassports
+computeid status                              # check API connection
+computeid login                               # admin login
+computeid agent issue --name X --org Y        # register an agent
+computeid agent verify <passport_id>          # verify status + signatures
+computeid agent check <passport_id> <cap>     # capability check
+computeid agent revoke <passport_id>          # revoke
 ```
 
-The CLI currently focuses on device and admin workflows; agent commands track the API.
+**Current, real scope of `computeid-cli`** — precise, not generic: it supports only the original agent-lifecycle operations — `agent issue` (register), `agent verify`, `agent check` (capability), `agent log` / `agent audit` (actions), and `agent revoke` — plus `status`, `login`/`logout`, and `logs`. There are no `device`, `workload`, `trust-score`, `trust-graph`, or `revocation-impact` commands; none of those endpoints are called anywhere in `computeid-cli` today.
 
 ---
 

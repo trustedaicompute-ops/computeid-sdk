@@ -2,8 +2,8 @@ from setuptools import setup, find_packages
 
 setup(
     name="computeid-sdk",
-    version="1.1.1",
-    description="Cryptographic identity for AI compute infrastructure and agentic AI systems",
+    version="2.0.0",
+    description="Real, server-backed HTTP client for the ComputeID API (cryptographic identity for AI agents, devices, and workloads)",
     long_description=open("README.md").read(),
     long_description_content_type="text/markdown",
     author="ComputeID",
