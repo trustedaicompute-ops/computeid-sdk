@@ -5,7 +5,7 @@
 > Every GPU needs a passport. Every AI agent needs an identity.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![PyPI version](https://img.shields.io/badge/pypi-v1.0.0-blue)](https://pypi.org/project/computeid-sdk/)
+[![PyPI version](https://img.shields.io/badge/pypi-v2.0.0-blue)](https://pypi.org/project/computeid-sdk/)
 [![compute-id.com](https://img.shields.io/badge/docs-compute--id.com-00b4ff)](https://compute-id.com)
 
 ---
@@ -31,140 +31,130 @@ pip install computeid-sdk
 
 ## Quick Start
 
+**v2.0.0 is a genuine, server-backed HTTP client — every call below is a real
+request to the ComputeID API.** (Earlier versions were a local-only
+simulation; see `CHANGELOG.md` if you're upgrading from 1.x.)
+
+```python
+from computeid import ComputeIDClient
+
+client = ComputeIDClient(api_key="your-api-key")
+```
+
 ### GPU / Device Identity
 
 ```python
-from computeid import register_gpu
-
-# Register a GPU and get a cryptographic passport
-passport = register_gpu(
+device = client.register_device(
     name="NVIDIA A100 #1",
-    ip_address="192.168.1.10",
-    api_key="your-api-key"  # optional for free tier
+    device_category="gpu",
 )
+print(device["passport_id"], device["status"])   # real, server-issued
 
-print(passport.device_code)  # GPU-001
-print(passport.is_valid())   # True
+v = client.verify_device(device["passport_id"])
+print(v["signature_valid"], v["pq_signature_valid"])  # real ML-DSA-87 verification
 ```
 
 ### AI Agent Identity
 
 ```python
-from computeid import issue_agent_passport
+from computeid import AgentPassport
 
-# Issue a passport for your AI agent
-passport = issue_agent_passport(
-    agent_name="ResearchAgent",
-    owner_org="Acme Corp",
-    owner_email="admin@acme.com",
-    trust_level="standard",
-    model="claude-sonnet-4-5"
+# Issue a real passport for your AI agent
+passport = AgentPassport.issue(
+    client, "ResearchAgent",
+    organization="Acme Corp",
+    capabilities=["read", "web_browse", "api_call"],
 )
 
-# Check if trusted before giving access
+# Check if trusted before giving access — a real GET .../verify, every call
 if passport.is_trusted():
     run_your_agent(passport=passport)
 
-# Log every action the agent takes
-passport.log_action("web_search", {"query": "market research"}, "success")
+# Log every action the agent takes (persisted server-side)
+passport.log_action("web_search", details={"query": "market research"}, outcome="success")
 
-# Revoke instantly if needed
+# Revoke instantly if needed — a real DELETE .../revoke
 passport.revoke(reason="Unexpected behaviour detected")
 ```
 
 ---
 
-## Agent Trust Levels
+## Capabilities and Trust Score
 
-| Level | Description | Use Case |
-|-------|-------------|----------|
-| `restricted` | Read only, human oversight required | Testing, low-risk tasks |
-| `standard` | Web browsing, API calls, file read | Most production agents |
-| `elevated` | Code execution, spawn child agents | Advanced automation |
-| `autonomous` | Full autonomy | Mission-critical systems |
+There's no separate client-side "trust level" concept — an agent's real
+authorization is its `capabilities` list (plain strings you define, e.g.
+`"read"`, `"web_browse"`, `"invoke:llm"`, `"write:payments"`), checked
+server-side via `check_agent_capability()`.
+
+Whether to actually trust an action *right now* is answered by **Trust
+Score** — a contextual, per-action score (not a static per-identity number)
+combining identity verification, whether the exact capability is granted,
+whether the passport is still active, its audit-log continuity, and (if it
+has one) borrowed credit from a well-established owner/delegator:
+
+```python
+score = client.get_trust_score(passport_id, "write:payments")
+print(score["trust_score"], "/", score["max_score"], score["decision"])
+# decision is one of ALLOW / CONDITIONAL_ALLOW / DENY
+```
 
 ---
 
-## Full Example — Agentic AI with PassportSystem
+## Full Example — Agentic AI with PassportOffice, Trust Score, and Trust Graph
 
 ```python
-from computeid import (
-    AgentPassport,
-    AgentCapabilities,
-    TrustRegistry,
-    requires_passport
-)
+from computeid import ComputeIDClient, AgentPassport, PassportOffice
 
-# 1. Create capabilities for your agent
-caps = AgentCapabilities(
-    can_browse_web=True,
-    can_call_apis=True,
-    can_execute_code=False,   # not allowed
-    trust_level="standard",
-    human_in_loop=True,
-    max_actions_per_hour=100
-)
+client = ComputeIDClient(api_key="your-api-key")
 
-# 2. Issue a passport
+# 1. Issue a real passport, with a real capability list
 passport = AgentPassport.issue(
-    agent_name="DataAnalysisAgent",
-    agent_type="analyst",
-    owner_org="Acme Corp",
-    owner_email="admin@acme.com",
-    capabilities=caps,
-    model="claude-sonnet-4-5",
-    version="2.1.0"
+    client, "DataAnalysisAgent",
+    organization="Acme Corp",
+    capabilities=["read", "web_browse", "api_call"],
 )
 
-# 3. Protect your functions with passport checks
-@requires_passport(capability="browse_web")
+# 2. Gate a function on a real capability check
 def search_web(query: str, passport: AgentPassport):
-    # This function can only be called by agents
-    # with a valid passport that has browse_web capability
-    results = do_search(query)
-    return results
+    check = passport.check_capability("web_browse")
+    if not check["granted"]:
+        raise PermissionError(f"passport lacks web_browse: {check['reason']}")
+    return do_search(query)
 
-# 4. Call protected function
 results = search_web("GPU rental prices", passport=passport)
 
-# 5. View the audit trail
-for entry in passport.get_audit_log():
-    print(f"{entry['timestamp']} | {entry['action']} | {entry['outcome']}")
+# 3. Real, contextual Trust Score before a sensitive action
+score = passport.get_trust_score("api_call")
+if score["decision"] != "ALLOW":
+    raise RuntimeError(f"blocked: {score['decision']}")
 
-# 6. Multi-agent trust chain
-orchestrator = AgentPassport.issue(
-    agent_name="OrchestratorAgent",
-    agent_type="orchestrator",
-    owner_org="Acme Corp",
-    owner_email="admin@acme.com",
-    capabilities=AgentCapabilities.elevated(),
-    model="claude-opus-4-6"
-)
+# 4. Multi-agent trust chain — real Trust Graph relationship, not local metadata
+orchestrator = AgentPassport.issue(client, "OrchestratorAgent", organization="Acme Corp",
+                                    capabilities=["read", "spawn_agents"])
+child_agent = AgentPassport.issue(client, "SubAgent-1", organization="Acme Corp",
+                                   capabilities=["read", "web_browse"])
+client.create_relationship(orchestrator.passport_id, child_agent.passport_id, "delegates_to")
 
-# Spawn a child agent — only works if orchestrator has can_spawn_agents=True
-child_agent = AgentPassport.issue(
-    agent_name="SubAgent-1",
-    agent_type="worker",
-    owner_org="Acme Corp",
-    owner_email="admin@acme.com",
-    capabilities=AgentCapabilities.standard(),
-    model="claude-sonnet-4-5",
-    parent_passport=orchestrator   # establishes trust chain
-)
+# child_agent's relationship_trust dimension now reflects real borrowed
+# credit from orchestrator, IF orchestrator is itself well-established —
+# see docs/design-trust-graph.md in computeid-backend for exactly how.
+child_score = child_agent.get_trust_score("web_browse")
+print(child_score["dimensions"]["relationship_trust"])
 
-# 7. Organisation-wide trust registry
-registry = TrustRegistry(org_name="Acme Corp")
-registry.register_agent(orchestrator)
-registry.register_agent(child_agent)
+# 5. See exactly what revoking the orchestrator would affect, before doing it
+impact = client.get_revocation_impact(orchestrator.passport_id)
+for related in impact["revocation_impact"]["related_passports"]:
+    print(related["name"], "delta if revoked:", related["relationship_trust_delta"])
 
-# Check trust
-if registry.is_trusted(child_agent.agent_id):
-    print("Agent is trusted")
+# 6. Organisation-wide tracking — real, live verification, not a cache
+office = PassportOffice(client, org_name="Acme Corp")
+office.track(orchestrator.passport_id)
+office.track(child_agent.passport_id)
 
-# Get full audit report
-report = registry.get_audit_report()
-print(f"Total agents: {report['total_agents']}")
-print(f"Active agents: {report['active_agents']}")
+if office.is_trusted(child_agent.passport_id):
+    print("Agent is trusted (verified live, just now)")
+
+print(f"Active agents right now: {len(office.get_active_agents())}")
 ```
 
 ---

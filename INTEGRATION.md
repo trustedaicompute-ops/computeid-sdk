@@ -23,7 +23,10 @@ We believe identity infrastructure should be precise about its guarantees.
 - Server-side audit trail: passport lifecycle events plus any agent actions you log
 - Instant revocation — verification and capability checks reflect revoked status immediately
 - DevicePassports for GPUs/servers, with admin approval workflow
+- WorkloadPassports for bounded execution instances (containers, batch jobs, GPU tasks)
 - Post-quantum dual-signing: every AgentPassport carries a live ML-DSA-65 (FIPS 204) signature alongside RSA-2048, and DevicePassports use ML-DSA-87 — both verifiable offline
+- Trust Score — a contextual, per-action score (identity, authority, integrity, evidence, and relationship dimensions), not a static per-identity number
+- Trust Graph — passport-to-passport ownership/delegation relationships, and Revocation Impact — a real "what does revoking this passport actually affect" computation
 
 **Not provided today (roadmap):**
 
@@ -121,45 +124,67 @@ curl "https://api.aicomputeid.com/v1/agents?status=active"
 
 ## Integration option 2 — Python
 
-A complete working integration in ~30 lines using `requests`:
+**As of `computeid-sdk` 2.0.0, the SDK is a genuine, server-backed HTTP
+client** — every method makes a real request and returns the real response.
+(Versions before 2.0.0 were a local-only simulation that never called the
+network; see that package's `CHANGELOG.md` if you're upgrading.)
 
 ```python
-import requests
+from computeid import ComputeIDClient
 
-API = "https://api.aicomputeid.com"
+client = ComputeIDClient(api_key="your-api-key")
 
 # 1. Issue a passport when you create an agent
-passport = requests.post(f"{API}/v1/agents/register", json={
-    "name": "ResearchAgent",
-    "organization": "Acme Corp",
-    "description": "Summarises market research",
-    "capabilities": ["read", "web_browse", "api_call"],
-}).json()
-passport_id = passport["passport_id"]
+agent = client.register_agent(
+    "ResearchAgent", organization="Acme Corp",
+    description="Summarises market research",
+    capabilities=["read", "web_browse", "api_call"],
+)
+passport_id = agent["passport_id"]
 
-# 2. Gate actions on verification + capability
+# 2. Gate actions on verification + capability (both real, live calls)
 def agent_may(capability: str) -> bool:
-    v = requests.get(f"{API}/v1/agents/{passport_id}/verify").json()
-    if v.get("status") != "active" or not v.get("signature_valid"):
+    v = client.verify_agent(passport_id)
+    if v["status"] != "active" or not v["signature_valid"]:
         return False
-    c = requests.get(f"{API}/v1/agents/{passport_id}/capabilities/{capability}").json()
-    return c.get("granted", False)
+    c = client.check_agent_capability(passport_id, capability)
+    return c["granted"]
 
 if agent_may("web_browse"):
     run_browse_task()
     # 3. Log what the agent did
-    requests.post(f"{API}/v1/agents/{passport_id}/actions", json={
-        "action": "web_search",
-        "details": {"query": "GPU prices"},
-        "outcome": "success",
-    })
+    client.log_agent_action(passport_id, "web_search", details={"query": "GPU prices"})
 
-# 4. Revoke when the agent is done (or misbehaves)
-requests.delete(f"{API}/v1/agents/{passport_id}/revoke",
-                json={"reason": "Task complete"})
+# 4. Real, contextual Trust Score before a sensitive action
+score = client.get_trust_score(passport_id, "web_browse")
+if score["decision"] != "ALLOW":
+    raise RuntimeError(f"blocked: {score['decision']} — {score['dimensions']}")
+
+# 5. Revoke when the agent is done (or misbehaves)
+client.revoke_agent(passport_id, reason="Task complete")
 ```
 
-**About the `computeid-sdk` package:** the SDK on PyPI (`pip install computeid-sdk`) provides server-backed **DevicePassport** registration and an offline, local-object **AgentPassport** model (useful for prototyping capability logic without network calls). Server-backed AgentPassports — shown above via REST — are being wired into the SDK in the next release. Until then, the REST pattern above is the recommended Python integration for agents.
+Equivalent raw `requests` (any Python project that doesn't want the
+dependency) — same five calls, one-to-one:
+
+```python
+import requests
+API = "https://api.aicomputeid.com"
+headers = {"X-API-Key": "your-api-key"}
+
+agent = requests.post(f"{API}/v1/agents/register", headers=headers, json={
+    "name": "ResearchAgent", "organization": "Acme Corp",
+    "capabilities": ["read", "web_browse", "api_call"],
+}).json()
+passport_id = agent["passport_id"]
+
+v = requests.get(f"{API}/v1/agents/{passport_id}/verify").json()  # public, no key needed
+c = requests.get(f"{API}/v1/agents/{passport_id}/capabilities/web_browse", headers=headers).json()
+requests.post(f"{API}/v1/agents/{passport_id}/actions", headers=headers, json={
+    "action": "web_search", "details": {"query": "GPU prices"}, "outcome": "success",
+})
+requests.delete(f"{API}/v1/agents/{passport_id}/revoke", headers=headers, json={"reason": "Task complete"})
+```
 
 ---
 
