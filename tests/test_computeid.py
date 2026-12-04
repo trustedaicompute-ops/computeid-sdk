@@ -62,7 +62,7 @@ class TestComputeIDClientReal(unittest.TestCase):
         # Real crypto material, not a fabricated placeholder.
         self.assertIn("BEGIN PUBLIC KEY", data["public_key"])
         self.assertTrue(data["signature"])
-        self.assertEqual(data["pq_signature_algorithm"], "ML-DSA-65")
+        self.assertEqual(data["pq_signature_algorithm"], "ML-DSA-87")  # new registrations; pre-87 passports stay ML-DSA-65
 
     def test_verify_agent_reflects_real_server_state(self):
         reg = self.client.register_agent(unique_name("sdk-test-verify"), organization="sdk-test-suite")

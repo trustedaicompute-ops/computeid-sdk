@@ -133,7 +133,7 @@ class ComputeIDClient:
 
     # ── AgentPassport ────────────────────────────────────────────────────
     def register_agent(self, name, organization=None, capabilities=None, description=None):
-        """POST /v1/agents/register — real, server-issued RSA + ML-DSA-65 passport."""
+        """POST /v1/agents/register — real, server-issued RSA + ML-DSA-87 passport (accounts registered before the 87 tier keep ML-DSA-65 passports)."""
         return self._request("POST", "/v1/agents/register", json_body={
             "name": name,
             "organization": organization,

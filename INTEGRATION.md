@@ -24,7 +24,7 @@ We believe identity infrastructure should be precise about its guarantees.
 - Instant revocation — verification and capability checks reflect revoked status immediately
 - DevicePassports for GPUs/servers, with admin approval workflow
 - WorkloadPassports for bounded execution instances (containers, batch jobs, GPU tasks)
-- Post-quantum dual-signing: every AgentPassport carries a live ML-DSA-65 (FIPS 204) signature alongside RSA-2048, and DevicePassports use ML-DSA-87 — both verifiable offline
+- Post-quantum dual-signing: every AgentPassport carries a live ML-DSA (FIPS 204) signature alongside RSA-2048: new AgentPassports and all DevicePassports use ML-DSA-87, AgentPassports issued earlier use ML-DSA-65 — all verifiable offline
 - Trust Score — a contextual, per-action score (identity, authority, integrity, evidence, and relationship dimensions), not a static per-identity number
 - Trust Graph — passport-to-passport ownership/delegation relationships, and Revocation Impact — a real "what does revoking this passport actually affect" computation
 
